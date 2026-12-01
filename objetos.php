@@ -35,7 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 
             <div id="msg"></div>
 
-            <div class="panel">
+            <div class="panel" id="objectFormPanel" hidden>
                 <h2 id="formTitle">Nuevo objeto</h2>
                 <p class="sub">Completa los datos del objeto.</p>
                 <form id="form">
@@ -64,14 +64,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     <textarea id="descripcion" maxlength="500" placeholder="Descripción breve del objeto"></textarea>
                     <div class="form-actions">
                         <button type="submit" class="btn btn-primary" id="submitBtn">Guardar objeto</button>
-                        <button type="button" class="btn btn-ghost" id="cancelBtn" style="display:none;">Cancelar edición</button>
+                        <button type="button" class="btn btn-ghost" id="cancelBtn">Cancelar</button>
                     </div>
                 </form>
             </div>
 
             <div class="panel">
                 <h2>Listado</h2>
-                <p class="sub">Todos los objetos registrados.</p>
+                <div class="catalog-filters">
+                    <div class="catalog-search">
+                        <label for="buscar">Buscar objetos</label>
+                        <input id="buscar" type="search" placeholder="Nombre, tipo o categoría">
+                    </div>
+                    <button type="button" class="btn btn-primary" id="addBtn" aria-controls="objectFormPanel" aria-expanded="false">Agregar objeto</button>
+                </div>
                 <div class="table-wrap">
                     <table>
                         <thead><tr><th>ID</th><th>Nombre</th><th>Tipo</th><th>XP</th><th>Categoría</th><th>Acciones</th></tr></thead>
@@ -109,7 +115,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         const tbody = document.getElementById('tbody');
         const modal = document.getElementById('modalConfirm');
         let idAEliminar = null;
+        const buscar = document.getElementById('buscar');
+        const addBtn = document.getElementById('addBtn');
+        const formPanel = document.getElementById('objectFormPanel');
         let categorias = [];
+        let objetos = null;
 
         function mostrarMsg(texto, ok) {
             msg.textContent = texto;
@@ -145,16 +155,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 
         async function cargarLista() {
             tbody.innerHTML = '<tr class="empty-row"><td colspan="6">Cargando...</td></tr>';
-            const data = await api('listar');
-            if (!data.success) {
-                tbody.innerHTML = '<tr class="empty-row"><td colspan="6">' + (data.message || 'Error al cargar') + '</td></tr>';
+            objetos = null;
+            try {
+                const data = await api('listar');
+                if (!data.success) throw new Error(data.message);
+                objetos = data.items;
+                renderizarLista();
+            } catch (error) {
+                tbody.innerHTML = '<tr class="empty-row"><td colspan="6"></td></tr>';
+                tbody.querySelector('td').textContent = error.message || 'Error al cargar los objetos.';
+            }
+        }
+
+        function normalizarBusqueda(texto) {
+            return texto.toLowerCase().normalize('NFD').replace(/[\u0300-\u0301\u0308]/g, '');
+        }
+
+        function renderizarLista() {
+            if (objetos === null) return;
+            const termino = normalizarBusqueda(buscar.value.trim());
+            const resultados = objetos.filter(objeto =>
+                [objeto.nombre, objeto.tipo, nombreCategoria(objeto.id_categoria)]
+                    .some(valor => normalizarBusqueda(valor).includes(termino))
+            );
+            if (!resultados.length) {
+                const mensaje = termino ? 'No se encontraron objetos.' : 'Aún no hay objetos.';
+                tbody.innerHTML = `<tr class="empty-row"><td colspan="6">${mensaje}</td></tr>`;
                 return;
             }
-            if (!data.items.length) {
-                tbody.innerHTML = '<tr class="empty-row"><td colspan="6">Aún no hay objetos. Crea el primero arriba.</td></tr>';
-                return;
-            }
-            tbody.innerHTML = data.items.map(it => `
+            tbody.innerHTML = resultados.map(it => `
                 <tr>
                     <td data-label="ID">${it.id_objeto}</td>
                     <td data-label="Nombre">${escapeHtml(it.nombre)}</td>
@@ -163,7 +192,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
                     <td data-label="Categoría">${escapeHtml(nombreCategoria(it.id_categoria))}</td>
                     <td data-label="Acciones">
                         <div class="row-actions">
-                            <button class="btn btn-ghost btn-sm" onclick='editar(${JSON.stringify(it)})'>Editar</button>
+                            <button class="btn btn-ghost btn-sm" data-editar="${it.id_objeto}">Editar</button>
                             <button class="btn btn-danger btn-sm" onclick="pedirEliminar(${it.id_objeto})">Eliminar</button>
                         </div>
                     </td>
@@ -171,7 +200,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             `).join('');
         }
 
-        window.editar = function(it) {
+        buscar.addEventListener('input', renderizarLista);
+        tbody.addEventListener('click', event => {
+            const boton = event.target.closest('button[data-editar]');
+            if (!boton) return;
+            const objeto = objetos.find(item => String(item.id_objeto) === boton.dataset.editar);
+            if (objeto) editar(objeto);
+        });
+
+        function abrirFormulario() {
+            formPanel.hidden = false;
+            addBtn.setAttribute('aria-expanded', 'true');
+            nombreField.focus();
+        }
+
+        function editar(it) {
             idField.value = it.id_objeto;
             nombreField.value = it.nombre;
             tipoField.value = it.tipo;
@@ -180,17 +223,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             descField.value = it.descripcion ?? '';
             formTitle.textContent = 'Editar objeto';
             submitBtn.textContent = 'Actualizar objeto';
-            cancelBtn.style.display = 'inline-flex';
-            window.scrollTo({top: 0, behavior: 'smooth'});
-        };
+            abrirFormulario();
+        }
 
-        cancelBtn.addEventListener('click', () => {
+        function prepararNuevoObjeto() {
             idField.value = '';
             form.reset();
             formTitle.textContent = 'Nuevo objeto';
             submitBtn.textContent = 'Guardar objeto';
-            cancelBtn.style.display = 'none';
+        }
+
+        function cerrarFormulario() {
+            formPanel.hidden = true;
+            addBtn.setAttribute('aria-expanded', 'false');
+            addBtn.focus();
+        }
+
+        addBtn.addEventListener('click', () => {
+            prepararNuevoObjeto();
+            abrirFormulario();
         });
+        cancelBtn.addEventListener('click', cerrarFormulario);
 
         window.pedirEliminar = function(id) {
             idAEliminar = id;
@@ -220,19 +273,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             };
             const accion = idField.value ? 'actualizar' : 'crear';
             if (idField.value) payload.id_objeto = idField.value;
-            const data = await api(accion, payload);
-            mostrarMsg(data.message, data.success);
-            if (data.success) {
-                idField.value = '';
-                form.reset();
-                formTitle.textContent = 'Nuevo objeto';
-                submitBtn.textContent = 'Guardar objeto';
-                cancelBtn.style.display = 'none';
-                cargarLista();
+            submitBtn.disabled = true;
+            try {
+                const data = await api(accion, payload);
+                mostrarMsg(data.message, data.success);
+                if (data.success) {
+                    if (accion === 'crear') buscar.value = '';
+                    cerrarFormulario();
+                    await cargarLista();
+                }
+            } catch (error) {
+                mostrarMsg('No se pudo guardar el objeto. Intenta de nuevo.', false);
+            } finally {
+                submitBtn.disabled = false;
             }
         });
 
-        (async () => { await cargarCategorias(); await cargarLista(); })();
+        (async () => {
+            try {
+                await cargarCategorias();
+            } catch (error) {
+                mostrarMsg('No se pudieron cargar las categorías.', false);
+            }
+            await cargarLista();
+        })();
         </script>
     </body>
     </html>
